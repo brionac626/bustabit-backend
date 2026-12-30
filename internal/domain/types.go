@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"math"
+	"time"
 )
 
 const (
@@ -33,12 +34,95 @@ const (
 	BetActive    BetStatus = "ACTIVE"
 	BetCashedOut BetStatus = "CASHED_OUT"
 	BetBusted    BetStatus = "BUSTED"
+	BetCancelled BetStatus = "CANCELLED"
 )
+
+// User represents a player or bot account in the game system.
+type User struct {
+	ID           string
+	Username     string
+	IsGuest      bool
+	IsBot        bool
+	BalanceMinor int64
+	Currency     string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// HashChainMeta stores public commitment metadata for a precomputed reverse SHA-256 chain.
+type HashChainMeta struct {
+	ChainID         string
+	SaltHex         string
+	TerminatingHash string
+	ChainLength     int
+	HouseEdgePct    int64
+	MaxCapX100      int64
+	NextRoundID     int64
+	IsActive        bool
+	CreatedAt       time.Time
+}
+
+// ChainRoundSeed holds a single consumed game hash and its round metadata.
+// GameHash must NEVER be exposed externally while the round is WAITING or RUNNING.
+type ChainRoundSeed struct {
+	ChainID          string
+	RoundID          int64
+	RoundIndex       int64
+	GameHash         string
+	PreviousGameHash string
+	TerminatingHash  string
+	SaltHex          string
+	HouseEdgePct     int64
+	MaxCapX100       int64
+}
+
+// RoundRecord persists the authoritative state and hidden outcome of a game round.
+type RoundRecord struct {
+	RoundID           int64
+	ChainID           string
+	RoundIndex        int64
+	State             RoundState
+	GameHash          string
+	PreviousGameHash  string
+	SaltHex           string
+	CrashPointX100    int64
+	CrashTimeMs       int64
+	BettingStartsAtMs int64
+	BettingEndsAtMs   int64
+	StartedAtMs       *int64
+	CrashedAtMs       *int64
+	BetCount          int
+	TotalWageredMinor int64
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// BetRecord persists a player's queued, active, or settled bet.
+type BetRecord struct {
+	BetID           string
+	RoundID         *int64
+	UserID          string
+	Username        string
+	IsBot           bool
+	AmountMinor     int64
+	AutoCashoutX100 *int64
+	Status          BetStatus
+	CashoutX100     *int64
+	PayoutMinor     int64
+	ProfitMinor     int64
+	IsAutoCashout   bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
 
 var (
 	ErrInvalidBetAmount  = errors.New("bet amount must be greater than zero")
 	ErrInvalidMultiplier = errors.New("cashout multiplier must be at least 100 (1.00x)")
 	ErrPayoutOverflow    = errors.New("payout calculation overflows int64")
+	ErrNotFound          = errors.New("record not found")
+	ErrChainExhausted    = errors.New("hash chain has no unused hashes remaining")
+	ErrAlreadySettled    = errors.New("bet is already settled or cancelled")
+	ErrBetAlreadyExists  = errors.New("bet already exists for this user")
 )
 
 // CalculatePayoutMinor computes integer floor payout and profit in minor units.

@@ -2,7 +2,16 @@ package ledger
 
 import (
 	"context"
+	"errors"
 	"time"
+)
+
+// Sentinel errors returned by LedgerRepository implementations.
+var (
+	ErrInsufficientBalance = errors.New("insufficient balance")
+	ErrUserNotFound        = errors.New("user not found")
+	ErrInvalidEntry        = errors.New("invalid ledger entry")
+	ErrDuplicateEntry      = errors.New("duplicate ledger entry")
 )
 
 // EntryKind classifies immutable ledger movements.

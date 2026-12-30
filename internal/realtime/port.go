@@ -14,3 +14,10 @@ type EventBus interface {
 	Broadcast(ctx context.Context, evt Event) error
 	SendToUser(ctx context.Context, userID string, evt Event) error
 }
+
+// NopEventBus discards all emitted events (used in M1 standalone mode and tests).
+type NopEventBus struct{}
+
+func (NopEventBus) Broadcast(context.Context, Event) error           { return nil }
+func (NopEventBus) SendToUser(context.Context, string, Event) error { return nil }
+
