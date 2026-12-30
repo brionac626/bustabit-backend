@@ -466,6 +466,14 @@ func (e *Engine) startNextWaitingRound(ctx context.Context) error {
 	}
 	e.activeBets = make(map[string]*domain.BetRecord)
 
+	e.emitBroadcast(ctx, "round:waiting", map[string]any{
+		"roundId":           rec.RoundID,
+		"bettingStartsAtMs": rec.BettingStartsAtMs,
+		"bettingEndsAtMs":   rec.BettingEndsAtMs,
+		"previousGameHash":  rec.PreviousGameHash,
+		"terminatingHash":   seed.TerminatingHash,
+	})
+
 	promoted, err := e.repo.PromoteQueuedBetsTx(ctx, rec.RoundID)
 	if err != nil {
 		return err
@@ -478,14 +486,6 @@ func (e *Engine) startNextWaitingRound(ctx context.Context) error {
 		e.round.TotalWageredMinor += b.AmountMinor
 		e.emitBroadcast(ctx, "bet:placed", betPublicFromRecord(b))
 	}
-
-	e.emitBroadcast(ctx, "round:waiting", map[string]any{
-		"roundId":           rec.RoundID,
-		"bettingStartsAtMs": rec.BettingStartsAtMs,
-		"bettingEndsAtMs":   rec.BettingEndsAtMs,
-		"previousGameHash":  rec.PreviousGameHash,
-		"terminatingHash":   seed.TerminatingHash,
-	})
 
 	e.waitingRoundID = rec.RoundID
 	e.waitingTimer = e.clock.NewTimer(e.cfg.WaitingDuration)

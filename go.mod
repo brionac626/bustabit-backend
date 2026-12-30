@@ -3,6 +3,7 @@ module github.com/brionac626/bustabit-backend
 go 1.27.5
 
 require (
+	github.com/coder/websocket v1.8.17
 	github.com/google/uuid v1.6.0
 	github.com/pressly/goose/v3 v3.30.2
 	modernc.org/sqlite v1.64.0
