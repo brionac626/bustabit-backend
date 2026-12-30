@@ -3,6 +3,7 @@ module github.com/brionac626/bustabit-backend
 go 1.27.5
 
 require (
+	github.com/brionac626/payment-mock-service v0.0.0-20261230124105-bfc69e2a953b
 	github.com/coder/websocket v1.8.17
 	github.com/google/uuid v1.6.0
 	github.com/pressly/goose/v3 v3.30.2

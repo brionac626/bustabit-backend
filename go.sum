@@ -1,3 +1,5 @@
+github.com/brionac626/payment-mock-service v0.0.0-20261230124105-bfc69e2a953b h1:8STnD+TOi2FldXiWpLhIGUZ3+Ol1H1Tp82uCCEIFOoY=
+github.com/brionac626/payment-mock-service v0.0.0-20261230124105-bfc69e2a953b/go.mod h1:2k+fFQYcg51ftWL8RpOhWgwy5ewlfTotE9gFDMbXzSo=
 github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
 github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=

@@ -20,7 +20,9 @@ import (
 	"github.com/brionac626/bustabit-backend/internal/engine"
 	"github.com/brionac626/bustabit-backend/internal/fairness"
 	"github.com/brionac626/bustabit-backend/internal/httpapi"
+	"github.com/brionac626/bustabit-backend/internal/payment"
 	"github.com/brionac626/bustabit-backend/internal/store/sqlite"
+	"github.com/brionac626/bustabit-backend/internal/wallet"
 	"github.com/brionac626/bustabit-backend/internal/ws"
 )
 
@@ -35,6 +37,12 @@ func main() {
 	heartbeatMs := envInt("HEARTBEAT_INTERVAL_MS", 300)
 	welcomeMinor := envInt64("WELCOME_BALANCE_MINOR", auth.DefaultWelcomeBalanceMinor)
 	corsOrigin := envString("CORS_ORIGIN", "*")
+	payMockBaseURL := envString("PAYMENT_MOCK_BASE_URL", "http://localhost:8081")
+	payMockPublicURL := envString("PAYMENT_MOCK_PUBLIC_URL", payMockBaseURL)
+	payMockAPIKey := envString("PAYMENT_MOCK_API_KEY", "bustabit-demo-api-key")
+	payMockWebhookSecret := envString("PAYMENT_MOCK_WEBHOOK_SECRET", "bustabit-demo-webhook-secret")
+	publicWebhookURL := envString("PUBLIC_WEBHOOK_URL", "http://localhost:"+port+"/api/v1/webhooks/payment")
+	frontendReturnURL := envString("FRONTEND_RETURN_URL", "http://localhost:5173/?wallet=return")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -84,6 +92,17 @@ func main() {
 
 	authSvc := auth.New(store, welcomeMinor)
 	hub := ws.NewHub(authSvc, logger)
+	payAdapter := payment.NewMockPayAdapter(payment.MockPayConfig{
+		BaseURL:       payMockBaseURL,
+		PublicBaseURL: payMockPublicURL,
+		APIKey:        payMockAPIKey,
+		WebhookSecret: payMockWebhookSecret,
+	})
+	walletSvc := wallet.New(store, payAdapter, hub, wallet.Config{
+		WebhookURL: publicWebhookURL,
+		ReturnURL:  frontendReturnURL,
+		Logger:     logger,
+	})
 	eng := engine.New(store, hub, engine.Config{
 		WaitingDuration:   time.Duration(waitingMs) * time.Millisecond,
 		CrashedDuration:   time.Duration(crashedMs) * time.Millisecond,
@@ -102,6 +121,7 @@ func main() {
 	handler := httpapi.NewRouter(httpapi.Config{
 		Store:         store,
 		Auth:          authSvc,
+		Wallet:        walletSvc,
 		Hub:           hub,
 		EngineStarted: engineStarted,
 		AllowOrigin:   corsOrigin,

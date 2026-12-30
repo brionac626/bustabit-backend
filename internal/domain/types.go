@@ -115,14 +115,60 @@ type BetRecord struct {
 	UpdatedAt       time.Time
 }
 
+// WalletDirection indicates pay-in deposit or outbound withdrawal.
+type WalletDirection string
+
+const (
+	WalletDirectionDeposit  WalletDirection = "DEPOSIT"
+	WalletDirectionWithdraw WalletDirection = "WITHDRAW"
+)
+
+// WalletTxStatus represents the lifecycle state of a deposit or withdrawal transaction.
+type WalletTxStatus string
+
+const (
+	WalletTxPending    WalletTxStatus = "PENDING"
+	WalletTxProcessing WalletTxStatus = "PROCESSING"
+	WalletTxSucceeded  WalletTxStatus = "SUCCEEDED"
+	WalletTxFailed     WalletTxStatus = "FAILED"
+	WalletTxExpired    WalletTxStatus = "EXPIRED"
+)
+
+// IsTerminal reports whether a wallet transaction status cannot transition further.
+func (s WalletTxStatus) IsTerminal() bool {
+	return s == WalletTxSucceeded || s == WalletTxFailed || s == WalletTxExpired
+}
+
+// WalletTx persists a deposit or withdrawal transaction linked to payment-mock-service.
+type WalletTx struct {
+	TxID           string
+	UserID         string
+	Direction      WalletDirection
+	Status         WalletTxStatus
+	AmountMinor    int64
+	Currency       string
+	IdempotencyKey string
+	ProviderRefID  string
+	CheckoutURL    string
+	Destination    string
+	FailureCode    string
+	FailureReason  string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 var (
-	ErrInvalidBetAmount  = errors.New("bet amount must be greater than zero")
-	ErrInvalidMultiplier = errors.New("cashout multiplier must be at least 100 (1.00x)")
-	ErrPayoutOverflow    = errors.New("payout calculation overflows int64")
-	ErrNotFound          = errors.New("record not found")
-	ErrChainExhausted    = errors.New("hash chain has no unused hashes remaining")
-	ErrAlreadySettled    = errors.New("bet is already settled or cancelled")
-	ErrBetAlreadyExists  = errors.New("bet already exists for this user")
+	ErrInvalidBetAmount    = errors.New("bet amount must be greater than zero")
+	ErrInvalidMultiplier   = errors.New("cashout multiplier must be at least 100 (1.00x)")
+	ErrPayoutOverflow      = errors.New("payout calculation overflows int64")
+	ErrNotFound            = errors.New("record not found")
+	ErrChainExhausted      = errors.New("hash chain has no unused hashes remaining")
+	ErrAlreadySettled      = errors.New("bet is already settled or cancelled")
+	ErrBetAlreadyExists    = errors.New("bet already exists for this user")
+	ErrInvalidAmount       = errors.New("amount is outside allowed bounds")
+	ErrInvalidDestination  = errors.New("withdrawal destination must be 3 to 120 characters")
+	ErrInvalidMode         = errors.New("unsupported simulate mode or fault option")
+	ErrIdempotencyConflict = errors.New("idempotency key was already used for a different operation")
 )
 
 // CalculatePayoutMinor computes integer floor payout and profit in minor units.

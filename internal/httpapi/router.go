@@ -9,11 +9,15 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/brionac626/bustabit-backend/internal/auth"
 	"github.com/brionac626/bustabit-backend/internal/domain"
 	"github.com/brionac626/bustabit-backend/internal/engine"
 	"github.com/brionac626/bustabit-backend/internal/fairness"
+	"github.com/brionac626/bustabit-backend/internal/ledger"
+	"github.com/brionac626/bustabit-backend/internal/payment"
+	"github.com/brionac626/bustabit-backend/internal/wallet"
 	"github.com/brionac626/bustabit-backend/internal/ws"
 )
 
@@ -30,6 +34,7 @@ type Store interface {
 type Config struct {
 	Store         Store
 	Auth          *auth.Service
+	Wallet        *wallet.Service
 	Hub           *ws.Hub
 	EngineStarted bool
 	AllowOrigin   string
@@ -91,7 +96,7 @@ func NewRouter(cfg Config) http.Handler {
 			Status:    "ok",
 			Service:   "bustabit-backend",
 			GoVersion: runtime.Version(),
-			Milestone: "M2",
+			Milestone: "M3",
 		})
 	})
 
@@ -123,7 +128,7 @@ func NewRouter(cfg Config) http.Handler {
 			Status:    overall,
 			Service:   "bustabit-backend",
 			GoVersion: runtime.Version(),
-			Milestone: "M2",
+			Milestone: "M3",
 			Checks:    checks,
 		})
 	})
@@ -186,6 +191,131 @@ func NewRouter(cfg Config) http.Handler {
 			Currency:    user.Currency,
 		})
 	})
+
+	if cfg.Wallet != nil {
+		mux.HandleFunc("GET /api/v1/wallet/ledger", func(w http.ResponseWriter, r *http.Request) {
+			user, ok := authenticateRequest(w, r, cfg.Auth)
+			if !ok {
+				return
+			}
+			limit := parseLimitParam(r, 50)
+			entries, err := cfg.Wallet.ListLedger(r.Context(), user.ID, limit)
+			if err != nil {
+				writeProblem(w, http.StatusInternalServerError, "Internal Error", "failed to list ledger entries")
+				return
+			}
+			items := make([]ledgerEntryDTO, 0, len(entries))
+			for _, e := range entries {
+				items = append(items, ledgerEntryFromDomain(e))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+
+		mux.HandleFunc("GET /api/v1/wallet/transactions", func(w http.ResponseWriter, r *http.Request) {
+			user, ok := authenticateRequest(w, r, cfg.Auth)
+			if !ok {
+				return
+			}
+			limit := parseLimitParam(r, 50)
+			txs, err := cfg.Wallet.ListTransactions(r.Context(), user.ID, limit)
+			if err != nil {
+				writeProblem(w, http.StatusInternalServerError, "Internal Error", "failed to list wallet transactions")
+				return
+			}
+			items := make([]walletTxDTO, 0, len(txs))
+			for _, tx := range txs {
+				items = append(items, walletTxFromDomain(tx))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+
+		mux.HandleFunc("POST /api/v1/wallet/deposits", func(w http.ResponseWriter, r *http.Request) {
+			user, ok := authenticateRequest(w, r, cfg.Auth)
+			if !ok {
+				return
+			}
+			var req struct {
+				AmountMinor  int64            `json:"amountMinor"`
+				Currency     string           `json:"currency"`
+				SimulateMode string           `json:"simulateMode"`
+				FaultConfig  *faultOptionsDTO `json:"faultConfig"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+				writeProblem(w, http.StatusBadRequest, "Invalid JSON", "request body must be valid JSON")
+				return
+			}
+			tx, err := cfg.Wallet.CreateDeposit(r.Context(), user.ID, wallet.CreateDepositInput{
+				AmountMinor:    req.AmountMinor,
+				Currency:       req.Currency,
+				SimulateMode:   req.SimulateMode,
+				IdempotencyKey: r.Header.Get("Idempotency-Key"),
+				Fault:          req.FaultConfig.toDomain(),
+			})
+			if err != nil {
+				handleWalletError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, walletTxFromDomain(tx))
+		})
+
+		mux.HandleFunc("POST /api/v1/wallet/withdrawals", func(w http.ResponseWriter, r *http.Request) {
+			user, ok := authenticateRequest(w, r, cfg.Auth)
+			if !ok {
+				return
+			}
+			var req struct {
+				AmountMinor int64            `json:"amountMinor"`
+				Currency    string           `json:"currency"`
+				Destination string           `json:"destination"`
+				FaultConfig *faultOptionsDTO `json:"faultConfig"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+				writeProblem(w, http.StatusBadRequest, "Invalid JSON", "request body must be valid JSON")
+				return
+			}
+			tx, err := cfg.Wallet.CreateWithdrawal(r.Context(), user.ID, wallet.CreateWithdrawalInput{
+				AmountMinor:    req.AmountMinor,
+				Currency:       req.Currency,
+				Destination:    req.Destination,
+				IdempotencyKey: r.Header.Get("Idempotency-Key"),
+				Fault:          req.FaultConfig.toDomain(),
+			})
+			if err != nil {
+				handleWalletError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, walletTxFromDomain(tx))
+		})
+
+		mux.HandleFunc("POST /api/v1/webhooks/payment", func(w http.ResponseWriter, r *http.Request) {
+			rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			if err != nil {
+				writeProblem(w, http.StatusBadRequest, "Invalid Body", "failed to read webhook payload")
+				return
+			}
+			headers := map[string]string{
+				"X-Payment-Event-Id":  r.Header.Get("X-Payment-Event-Id"),
+				"X-Payment-Signature": r.Header.Get("X-Payment-Signature"),
+			}
+			res, err := cfg.Wallet.HandleWebhook(r.Context(), rawBody, headers)
+			if err != nil {
+				switch {
+				case errors.Is(err, payment.ErrInvalidWebhookSignature):
+					writeProblem(w, http.StatusUnauthorized, "Invalid Signature", err.Error())
+				case errors.Is(err, payment.ErrInvalidWebhookPayload):
+					writeProblem(w, http.StatusBadRequest, "Invalid Payload", err.Error())
+				default:
+					writeProblem(w, http.StatusInternalServerError, "Webhook Error", "failed to process webhook")
+				}
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status":    "ok",
+				"duplicate": res.AlreadyProcessed,
+				"ignored":   res.Ignored,
+			})
+		})
+	}
 
 	mux.HandleFunc("GET /api/v1/fairness/chain", func(w http.ResponseWriter, r *http.Request) {
 		meta, err := cfg.Store.GetActiveChainMeta(r.Context())
@@ -296,6 +426,110 @@ func handleAuthError(w http.ResponseWriter, err error) {
 		writeProblem(w, http.StatusConflict, "Username Taken", "username is already in use")
 	default:
 		writeProblem(w, http.StatusInternalServerError, "Internal Error", "authentication request failed")
+	}
+}
+
+func handleWalletError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, domain.ErrInvalidAmount),
+		errors.Is(err, domain.ErrInvalidDestination),
+		errors.Is(err, domain.ErrInvalidMode),
+		errors.Is(err, wallet.ErrInvalidRequest):
+		writeProblem(w, http.StatusBadRequest, "Invalid Request", err.Error())
+	case errors.Is(err, ledger.ErrInsufficientBalance):
+		writeProblem(w, http.StatusConflict, "Insufficient Balance", "insufficient balance for withdrawal")
+	case errors.Is(err, domain.ErrIdempotencyConflict):
+		writeProblem(w, http.StatusConflict, "Idempotency Conflict", err.Error())
+	case errors.Is(err, wallet.ErrProviderUnavailable):
+		writeProblem(w, http.StatusBadGateway, "Payment Provider Error", err.Error())
+	default:
+		writeProblem(w, http.StatusInternalServerError, "Internal Error", "wallet operation failed")
+	}
+}
+
+func parseLimitParam(r *http.Request, fallback int) int {
+	raw := strings.TrimSpace(r.URL.Query().Get("limit"))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 1 || parsed > 100 {
+		return fallback
+	}
+	return parsed
+}
+
+type faultOptionsDTO struct {
+	AutoOutcome            string `json:"autoOutcome"`
+	AutoOutcomeDelayMs     int    `json:"autoOutcomeDelayMs"`
+	WebhookDelayMs         int    `json:"webhookDelayMs"`
+	CorruptSignature       bool   `json:"corruptSignature"`
+	DuplicateDeliveryCount int    `json:"duplicateDeliveryCount"`
+}
+
+func (f *faultOptionsDTO) toDomain() *payment.FaultConfig {
+	if f == nil {
+		return nil
+	}
+	return &payment.FaultConfig{
+		AutoOutcome:            f.AutoOutcome,
+		AutoOutcomeDelayMs:     f.AutoOutcomeDelayMs,
+		WebhookDelayMs:         f.WebhookDelayMs,
+		CorruptSignature:       f.CorruptSignature,
+		DuplicateDeliveryCount: f.DuplicateDeliveryCount,
+	}
+}
+
+type walletTxDTO struct {
+	TxID          string   `json:"txId"`
+	Direction     string   `json:"direction"`
+	Status        string   `json:"status"`
+	Amount        moneyDTO `json:"amount"`
+	ProviderRefID string   `json:"providerRefId,omitempty"`
+	CheckoutURL   string   `json:"checkoutUrl,omitempty"`
+	Destination   string   `json:"destination,omitempty"`
+	FailureReason string   `json:"failureReason,omitempty"`
+	CreatedAt     string   `json:"createdAt"`
+	UpdatedAt     string   `json:"updatedAt"`
+}
+
+func walletTxFromDomain(tx domain.WalletTx) walletTxDTO {
+	return walletTxDTO{
+		TxID:      tx.TxID,
+		Direction: string(tx.Direction),
+		Status:    string(tx.Status),
+		Amount: moneyDTO{
+			AmountMinor: tx.AmountMinor,
+			Currency:    tx.Currency,
+		},
+		ProviderRefID: tx.ProviderRefID,
+		CheckoutURL:   tx.CheckoutURL,
+		Destination:   tx.Destination,
+		FailureReason: tx.FailureReason,
+		CreatedAt:     tx.CreatedAt.UTC().Format(time.RFC3339Nano),
+		UpdatedAt:     tx.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	}
+}
+
+type ledgerEntryDTO struct {
+	ID                string `json:"id"`
+	Kind              string `json:"kind"`
+	DeltaMinor        int64  `json:"deltaMinor"`
+	BalanceAfterMinor int64  `json:"balanceAfterMinor"`
+	Currency          string `json:"currency"`
+	RefID             string `json:"refId,omitempty"`
+	CreatedAt         string `json:"createdAt"`
+}
+
+func ledgerEntryFromDomain(e ledger.Entry) ledgerEntryDTO {
+	return ledgerEntryDTO{
+		ID:                e.ID,
+		Kind:              string(e.Kind),
+		DeltaMinor:        e.DeltaMinor,
+		BalanceAfterMinor: e.BalanceAfterMinor,
+		Currency:          e.Currency,
+		RefID:             e.RefID,
+		CreatedAt:         e.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 
