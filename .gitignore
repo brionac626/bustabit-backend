@@ -1,0 +1,10 @@
+bin/
+dist/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log
+.env
+.env.local
+coverage.out
