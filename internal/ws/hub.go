@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/brionac626/bustabit-backend/internal/chat"
 	"github.com/brionac626/bustabit-backend/internal/domain"
 	"github.com/brionac626/bustabit-backend/internal/engine"
 	"github.com/brionac626/bustabit-backend/internal/realtime"
@@ -47,18 +48,24 @@ type EngineCommander interface {
 	GetSnapshot(ctx context.Context, userID string) (engine.SnapshotDTO, error)
 }
 
+// ChatCommander abstracts real-time chat submission from WebSocket clients.
+type ChatCommander interface {
+	SendUserMessage(ctx context.Context, userID, username, body string) (domain.ChatMessage, error)
+}
+
 // Authenticator resolves bearer tokens into user records.
 type Authenticator interface {
 	Authenticate(ctx context.Context, rawToken string) (domain.User, error)
 }
 
 type client struct {
-	conn   *websocket.Conn
-	userID string
-	send   chan []byte
-	cancel context.CancelFunc
-	closed chan struct{}
-	once   sync.Once
+	conn     *websocket.Conn
+	userID   string
+	username string
+	send     chan []byte
+	cancel   context.CancelFunc
+	closed   chan struct{}
+	once     sync.Once
 }
 
 func (c *client) close() {
@@ -95,6 +102,9 @@ type Hub struct {
 	engMu  sync.RWMutex
 	engine EngineCommander
 
+	chatMu sync.RWMutex
+	chat   ChatCommander
+
 	mu      sync.RWMutex
 	clients map[*client]struct{}
 	byUser  map[string]map[*client]struct{}
@@ -126,10 +136,23 @@ func (h *Hub) BindEngine(eng EngineCommander) {
 	h.engine = eng
 }
 
+// BindChat attaches the real-time chat service for handling chat:send frames.
+func (h *Hub) BindChat(chatCmd ChatCommander) {
+	h.chatMu.Lock()
+	defer h.chatMu.Unlock()
+	h.chat = chatCmd
+}
+
 func (h *Hub) getEngine() EngineCommander {
 	h.engMu.RLock()
 	defer h.engMu.RUnlock()
 	return h.engine
+}
+
+func (h *Hub) getChat() ChatCommander {
+	h.chatMu.RLock()
+	defer h.chatMu.RUnlock()
+	return h.chat
 }
 
 // OnlineCount returns the number of active WebSocket connections.
@@ -215,21 +238,23 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(wsReadLimitBytes)
 
-	var userID string
+	var userID, username string
 	rawToken := extractWSToken(r)
 	if rawToken != "" && h.auth != nil {
 		if u, authErr := h.auth.Authenticate(r.Context(), rawToken); authErr == nil {
 			userID = u.ID
+			username = u.Username
 		}
 	}
 
 	ctx, cancel := context.WithCancel(h.root)
 	c := &client{
-		conn:   conn,
-		userID: userID,
-		send:   make(chan []byte, wsSendQueueSize),
-		cancel: cancel,
-		closed: make(chan struct{}),
+		conn:     conn,
+		userID:   userID,
+		username: username,
+		send:     make(chan []byte, wsSendQueueSize),
+		cancel:   cancel,
+		closed:   make(chan struct{}),
 	}
 
 	count := h.register(c)
@@ -454,6 +479,35 @@ func (h *Hub) dispatchMessage(ctx context.Context, c *client, env inboundEnvelop
 			RoundID: req.RoundID,
 		}); err != nil {
 			h.sendEngineError(c, err, env.ReqID)
+		}
+
+	case "chat:send":
+		if c.userID == "" {
+			h.sendError(c, "UNAUTHORIZED", "authentication required to send chat messages", env.ReqID)
+			return
+		}
+		chatCmd := h.getChat()
+		if chatCmd == nil {
+			h.sendError(c, "INTERNAL_ERROR", "chat service unavailable", env.ReqID)
+			return
+		}
+		var req struct {
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal(env.Data, &req); err != nil {
+			h.sendError(c, engine.CodeValidationError, "invalid chat:send payload", env.ReqID)
+			return
+		}
+		if _, err := chatCmd.SendUserMessage(ctx, c.userID, c.username, req.Body); err != nil {
+			switch {
+			case errors.Is(err, chat.ErrRateLimited):
+				h.sendError(c, "RATE_LIMITED", "sending messages too quickly, please slow down", env.ReqID)
+			case errors.Is(err, chat.ErrEmptyMessage), errors.Is(err, chat.ErrMessageTooLong):
+				h.sendError(c, engine.CodeValidationError, err.Error(), env.ReqID)
+			default:
+				h.log.Error("unexpected chat error over ws", "error", err)
+				h.sendError(c, "INTERNAL_ERROR", "failed to send chat message", env.ReqID)
+			}
 		}
 
 	default:

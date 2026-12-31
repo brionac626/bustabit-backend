@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/brionac626/bustabit-backend/internal/auth"
+	"github.com/brionac626/bustabit-backend/internal/bots"
+	"github.com/brionac626/bustabit-backend/internal/chat"
 	"github.com/brionac626/bustabit-backend/internal/domain"
 	"github.com/brionac626/bustabit-backend/internal/engine"
 	"github.com/brionac626/bustabit-backend/internal/fairness"
@@ -35,6 +37,8 @@ type Config struct {
 	Store         Store
 	Auth          *auth.Service
 	Wallet        *wallet.Service
+	Chat          *chat.Service
+	Bots          *bots.Simulator
 	Hub           *ws.Hub
 	EngineStarted bool
 	AllowOrigin   string
@@ -96,7 +100,7 @@ func NewRouter(cfg Config) http.Handler {
 			Status:    "ok",
 			Service:   "bustabit-backend",
 			GoVersion: runtime.Version(),
-			Milestone: "M3",
+			Milestone: "M4",
 		})
 	})
 
@@ -128,7 +132,7 @@ func NewRouter(cfg Config) http.Handler {
 			Status:    overall,
 			Service:   "bustabit-backend",
 			GoVersion: runtime.Version(),
-			Milestone: "M3",
+			Milestone: "M4",
 			Checks:    checks,
 		})
 	})
@@ -384,6 +388,41 @@ func NewRouter(cfg Config) http.Handler {
 		writeJSON(w, http.StatusOK, engine.RoundPublicFromRecord(rec, termHash))
 	})
 
+	if cfg.Chat != nil {
+		mux.HandleFunc("GET /api/v1/chat/messages", func(w http.ResponseWriter, r *http.Request) {
+			limit := parseLimitParam(r, 50)
+			msgs, err := cfg.Chat.ListRecent(r.Context(), limit)
+			if err != nil {
+				writeProblem(w, http.StatusInternalServerError, "Internal Error", "failed to list chat messages")
+				return
+			}
+			items := make([]chatMessageDTO, 0, len(msgs))
+			for _, m := range msgs {
+				items = append(items, chatMessageFromDomain(m))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+	}
+
+	if cfg.Bots != nil {
+		mux.HandleFunc("GET /api/v1/bots/config", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, cfg.Bots.GetConfig())
+		})
+		mux.HandleFunc("PUT /api/v1/bots/config", func(w http.ResponseWriter, r *http.Request) {
+			var req domain.BotsConfig
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+				writeProblem(w, http.StatusBadRequest, "Invalid JSON", "request body must be valid JSON")
+				return
+			}
+			updated, err := cfg.Bots.UpdateConfig(req)
+			if err != nil {
+				writeProblem(w, http.StatusBadRequest, "Invalid Bots Config", err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, updated)
+		})
+	}
+
 	if cfg.Hub != nil {
 		mux.HandleFunc("GET /ws", cfg.Hub.HandleWS)
 	}
@@ -530,6 +569,28 @@ func ledgerEntryFromDomain(e ledger.Entry) ledgerEntryDTO {
 		Currency:          e.Currency,
 		RefID:             e.RefID,
 		CreatedAt:         e.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
+}
+
+type chatMessageDTO struct {
+	ID          string         `json:"id"`
+	Kind        string         `json:"kind"`
+	UserID      string         `json:"userId,omitempty"`
+	Username    string         `json:"username"`
+	Body        string         `json:"body"`
+	Meta        map[string]any `json:"meta,omitempty"`
+	CreatedAtMs int64          `json:"createdAtMs"`
+}
+
+func chatMessageFromDomain(m domain.ChatMessage) chatMessageDTO {
+	return chatMessageDTO{
+		ID:          m.ID,
+		Kind:        string(m.Kind),
+		UserID:      m.UserID,
+		Username:    m.Username,
+		Body:        m.Body,
+		Meta:        m.Meta,
+		CreatedAtMs: m.CreatedAtMs,
 	}
 }
 

@@ -157,6 +157,31 @@ type WalletTx struct {
 	UpdatedAt      time.Time
 }
 
+// ChatMessageKind classifies user-sent vs system-broadcast chat messages.
+type ChatMessageKind string
+
+const (
+	ChatKindUser   ChatMessageKind = "user"
+	ChatKindSystem ChatMessageKind = "system"
+)
+
+// ChatMessage persists a single chat room or big-win system announcement message.
+type ChatMessage struct {
+	ID          string
+	Kind        ChatMessageKind
+	UserID      string
+	Username    string
+	Body        string
+	Meta        map[string]any
+	CreatedAtMs int64
+}
+
+// BotsConfig controls runtime simulated player bots.
+type BotsConfig struct {
+	Enabled bool `json:"enabled"`
+	Count   int  `json:"count"`
+}
+
 var (
 	ErrInvalidBetAmount    = errors.New("bet amount must be greater than zero")
 	ErrInvalidMultiplier   = errors.New("cashout multiplier must be at least 100 (1.00x)")

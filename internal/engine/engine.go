@@ -16,6 +16,18 @@ import (
 	"github.com/brionac626/bustabit-backend/internal/realtime"
 )
 
+// CashoutHookEvent summarizes a settled cashout for async listeners (e.g., big-win chat announcements).
+type CashoutHookEvent struct {
+	RoundID     int64
+	UserID      string
+	Username    string
+	IsBot       bool
+	CashoutX100 int64
+	PayoutMinor int64
+	ProfitMinor int64
+	Auto        bool
+}
+
 // Config configures authoritative game engine timings and wager limits.
 type Config struct {
 	WaitingDuration   time.Duration
@@ -27,6 +39,8 @@ type Config struct {
 	CommandBufferSize int
 	Clock             Clock
 	Logger            *slog.Logger
+	OnRoundWaiting    func(roundID int64, waitingDuration time.Duration)
+	OnCashout         func(evt CashoutHookEvent)
 }
 
 func (c Config) withDefaults() Config {
@@ -490,6 +504,9 @@ func (e *Engine) startNextWaitingRound(ctx context.Context) error {
 	e.waitingRoundID = rec.RoundID
 	e.waitingTimer = e.clock.NewTimer(e.cfg.WaitingDuration)
 	e.waitingCh = e.waitingTimer.C()
+	if e.cfg.OnRoundWaiting != nil {
+		go e.cfg.OnRoundWaiting(rec.RoundID, e.cfg.WaitingDuration)
+	}
 	return nil
 }
 
@@ -655,6 +672,18 @@ func (e *Engine) settleBetCashout(ctx context.Context, b *domain.BetRecord, mult
 		"auto":        isAuto,
 	})
 	e.emitBalanceUpdated(ctx, b.UserID, balanceAfter, string(ledger.EntryBetWin), b.BetID)
+	if e.cfg.OnCashout != nil {
+		go e.cfg.OnCashout(CashoutHookEvent{
+			RoundID:     e.round.RoundID,
+			UserID:      b.UserID,
+			Username:    b.Username,
+			IsBot:       b.IsBot,
+			CashoutX100: multX100,
+			PayoutMinor: payoutMinor,
+			ProfitMinor: profitMinor,
+			Auto:        isAuto,
+		})
+	}
 	return res, nil
 }
 

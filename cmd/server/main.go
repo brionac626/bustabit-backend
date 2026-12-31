@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/brionac626/bustabit-backend/internal/auth"
+	"github.com/brionac626/bustabit-backend/internal/bots"
+	"github.com/brionac626/bustabit-backend/internal/chat"
 	"github.com/brionac626/bustabit-backend/internal/domain"
 	"github.com/brionac626/bustabit-backend/internal/engine"
 	"github.com/brionac626/bustabit-backend/internal/fairness"
@@ -43,6 +45,9 @@ func main() {
 	payMockWebhookSecret := envString("PAYMENT_MOCK_WEBHOOK_SECRET", "bustabit-demo-webhook-secret")
 	publicWebhookURL := envString("PUBLIC_WEBHOOK_URL", "http://localhost:"+port+"/api/v1/webhooks/payment")
 	frontendReturnURL := envString("FRONTEND_RETURN_URL", "http://localhost:5173/?wallet=return")
+	botsEnabled := envBool("BOTS_ENABLED", true)
+	botsCount := envInt("BOTS_COUNT", bots.DefaultBotsCount)
+	bigWinX100 := envInt64("CHAT_BIG_WIN_X100", chat.DefaultBigWinX100)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -103,13 +108,37 @@ func main() {
 		ReturnURL:  frontendReturnURL,
 		Logger:     logger,
 	})
+	chatSvc := chat.New(store, hub, chat.Config{
+		BigWinThresholdX100: bigWinX100,
+		Logger:              logger,
+	})
+	botsSim := bots.New(store, domain.BotsConfig{
+		Enabled: botsEnabled,
+		Count:   botsCount,
+	}, logger)
 	eng := engine.New(store, hub, engine.Config{
 		WaitingDuration:   time.Duration(waitingMs) * time.Millisecond,
 		CrashedDuration:   time.Duration(crashedMs) * time.Millisecond,
 		HeartbeatInterval: time.Duration(heartbeatMs) * time.Millisecond,
 		Logger:            logger,
+		OnRoundWaiting:    botsSim.OnRoundWaiting,
+		OnCashout: func(evt engine.CashoutHookEvent) {
+			if _, err := chatSvc.AnnounceBigWin(context.Background(), chat.BigWinInput{
+				RoundID:     evt.RoundID,
+				UserID:      evt.UserID,
+				Username:    evt.Username,
+				IsBot:       evt.IsBot,
+				CashoutX100: evt.CashoutX100,
+				PayoutMinor: evt.PayoutMinor,
+				ProfitMinor: evt.ProfitMinor,
+			}); err != nil {
+				logger.Warn("big-win chat announcement failed", "round_id", evt.RoundID, "error", err)
+			}
+		},
 	})
 	hub.BindEngine(eng)
+	hub.BindChat(chatSvc)
+	botsSim.BindPlacer(eng)
 
 	engineStarted := false
 	if err := eng.Start(ctx); err != nil {
@@ -122,6 +151,8 @@ func main() {
 		Store:         store,
 		Auth:          authSvc,
 		Wallet:        walletSvc,
+		Chat:          chatSvc,
+		Bots:          botsSim,
 		Hub:           hub,
 		EngineStarted: engineStarted,
 		AllowOrigin:   corsOrigin,
@@ -147,6 +178,7 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", "error", err)
 	}
+	botsSim.Stop()
 	hub.Close()
 	if engineStarted {
 		eng.Stop()
