@@ -384,12 +384,12 @@ func (e *Engine) loop() {
 			e.stopHeartbeatTimer()
 			if e.round != nil && e.round.RoundID == rid && e.round.State == domain.RoundRunning {
 				now := e.clock.Now()
+				e.armHeartbeatTimer()
 				e.emitBroadcast(context.Background(), "round:heartbeat", map[string]any{
 					"roundId":     e.round.RoundID,
 					"serverNowMs": now.UnixMilli(),
 					"elapsedMs":   e.elapsedMs(now),
 				})
-				e.armHeartbeatTimer()
 			}
 
 		case <-e.crashCh:
@@ -480,14 +480,6 @@ func (e *Engine) startNextWaitingRound(ctx context.Context) error {
 	}
 	e.activeBets = make(map[string]*domain.BetRecord)
 
-	e.emitBroadcast(ctx, "round:waiting", map[string]any{
-		"roundId":           rec.RoundID,
-		"bettingStartsAtMs": rec.BettingStartsAtMs,
-		"bettingEndsAtMs":   rec.BettingEndsAtMs,
-		"previousGameHash":  rec.PreviousGameHash,
-		"terminatingHash":   seed.TerminatingHash,
-	})
-
 	promoted, err := e.repo.PromoteQueuedBetsTx(ctx, rec.RoundID)
 	if err != nil {
 		return err
@@ -498,12 +490,22 @@ func (e *Engine) startNextWaitingRound(ctx context.Context) error {
 		delete(e.queuedBets, b.UserID)
 		e.round.BetCount++
 		e.round.TotalWageredMinor += b.AmountMinor
-		e.emitBroadcast(ctx, "bet:placed", betPublicFromRecord(b))
 	}
 
 	e.waitingRoundID = rec.RoundID
 	e.waitingTimer = e.clock.NewTimer(e.cfg.WaitingDuration)
 	e.waitingCh = e.waitingTimer.C()
+
+	e.emitBroadcast(ctx, "round:waiting", map[string]any{
+		"roundId":           rec.RoundID,
+		"bettingStartsAtMs": rec.BettingStartsAtMs,
+		"bettingEndsAtMs":   rec.BettingEndsAtMs,
+		"previousGameHash":  rec.PreviousGameHash,
+		"terminatingHash":   seed.TerminatingHash,
+	})
+	for i := range promoted {
+		e.emitBroadcast(ctx, "bet:placed", betPublicFromRecord(promoted[i]))
+	}
 	if e.cfg.OnRoundWaiting != nil {
 		go e.cfg.OnRoundWaiting(rec.RoundID, e.cfg.WaitingDuration)
 	}
@@ -525,15 +527,14 @@ func (e *Engine) startRunningPhase(ctx context.Context) error {
 	e.round.StartedAtMs = &startedMs
 	e.round.startedMono = startedMono
 
-	e.emitBroadcast(ctx, "round:started", map[string]any{
-		"roundId":           e.round.RoundID,
-		"startedAtMs":       startedMs,
-		"betCount":          e.round.BetCount,
-		"totalWageredMinor": e.round.TotalWageredMinor,
-	})
-
-	// Instant bust (1.00x): transition immediately to CRASHED with zero winning auto-cashouts.
+	// Instant bust (1.00x): emit round:started then transition immediately to CRASHED with zero winning auto-cashouts.
 	if e.round.CrashPointX100 <= 100 || e.round.CrashTimeMs <= 0 {
+		e.emitBroadcast(ctx, "round:started", map[string]any{
+			"roundId":           e.round.RoundID,
+			"startedAtMs":       startedMs,
+			"betCount":          e.round.BetCount,
+			"totalWageredMinor": e.round.TotalWageredMinor,
+		})
 		return e.crashCurrentRound(ctx)
 	}
 
@@ -564,6 +565,13 @@ func (e *Engine) startRunningPhase(ctx context.Context) error {
 
 	e.armAutoTimer()
 	e.armHeartbeatTimer()
+
+	e.emitBroadcast(ctx, "round:started", map[string]any{
+		"roundId":           e.round.RoundID,
+		"startedAtMs":       startedMs,
+		"betCount":          e.round.BetCount,
+		"totalWageredMinor": e.round.TotalWageredMinor,
+	})
 	return nil
 }
 
@@ -596,16 +604,16 @@ func (e *Engine) crashCurrentRound(ctx context.Context) error {
 	e.round.State = domain.RoundCrashed
 	e.round.CrashedAtMs = &crashedMs
 
+	e.crashedRoundID = e.round.RoundID
+	e.crashedTimer = e.clock.NewTimer(e.cfg.CrashedDuration)
+	e.crashedCh = e.crashedTimer.C()
+
 	e.emitBroadcast(ctx, "round:crashed", map[string]any{
 		"roundId":        e.round.RoundID,
 		"crashPointX100": e.round.CrashPointX100,
 		"gameHash":       e.round.GameHash,
 		"crashedAtMs":    crashedMs,
 	})
-
-	e.crashedRoundID = e.round.RoundID
-	e.crashedTimer = e.clock.NewTimer(e.cfg.CrashedDuration)
-	e.crashedCh = e.crashedTimer.C()
 	return nil
 }
 
