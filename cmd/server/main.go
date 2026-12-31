@@ -31,9 +31,10 @@ import (
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	port := envString("PORT", "8080")
-	dbPath := envString("DB_PATH", "./data/bustabit.db")
+	dbPath := envString("DB_PATH", envString("BUSTABIT_DB_PATH", "./data/bustabit.db"))
 	autoSeed := envBool("AUTO_SEED_CHAIN", true)
 	autoSeedLen := envInt("AUTO_SEED_LENGTH", fairness.DefaultChainLength)
+	autoSeedSalt := strings.ToLower(envString("AUTO_SEED_SALT_HEX", fairness.DefaultDemoSaltHex))
 	waitingMs := envInt("WAITING_DURATION_MS", 5000)
 	crashedMs := envInt("CRASHED_DURATION_MS", 3000)
 	heartbeatMs := envInt("HEARTBEAT_INTERVAL_MS", 300)
@@ -78,7 +79,7 @@ func main() {
 			}
 			meta := domain.HashChainMeta{
 				ChainID:         "chain_" + uuid.NewString(),
-				SaltHex:         fairness.DefaultDemoSaltHex,
+				SaltHex:         autoSeedSalt,
 				TerminatingHash: terminating,
 				ChainLength:     len(hashes),
 				HouseEdgePct:    fairness.DefaultHouseEdgePct,

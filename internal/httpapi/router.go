@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"runtime"
@@ -92,6 +93,7 @@ func NewRouter(cfg Config) http.Handler {
 	if allowOrigin == "" {
 		allowOrigin = "*"
 	}
+	startedAt := time.Now()
 
 	mux := http.NewServeMux()
 
@@ -100,7 +102,7 @@ func NewRouter(cfg Config) http.Handler {
 			Status:    "ok",
 			Service:   "bustabit-backend",
 			GoVersion: runtime.Version(),
-			Milestone: "M4",
+			Milestone: "M5",
 		})
 	})
 
@@ -132,9 +134,80 @@ func NewRouter(cfg Config) http.Handler {
 			Status:    overall,
 			Service:   "bustabit-backend",
 			GoVersion: runtime.Version(),
-			Milestone: "M4",
+			Milestone: "M5",
 			Checks:    checks,
 		})
+	})
+
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		engineStarted := 0
+		if cfg.EngineStarted {
+			engineStarted = 1
+		}
+		wsClients := 0
+		if cfg.Hub != nil {
+			wsClients = cfg.Hub.OnlineCount()
+		}
+		remainingHashes := -1
+		if remaining, err := cfg.Store.RemainingChainHashes(r.Context()); err == nil {
+			remainingHashes = remaining
+		}
+		var currentRoundID int64
+		if meta, err := cfg.Store.GetActiveChainMeta(r.Context()); err == nil {
+			if meta.NextRoundID > 1 {
+				currentRoundID = meta.NextRoundID - 1
+			}
+		}
+		botsEnabled := 0
+		botsCount := 0
+		if cfg.Bots != nil {
+			bc := cfg.Bots.GetConfig()
+			if bc.Enabled {
+				botsEnabled = 1
+			}
+			botsCount = bc.Count
+		}
+
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w,
+			"# HELP bustabit_build_info Build metadata for bustabit-backend.\n"+
+				"# TYPE bustabit_build_info gauge\n"+
+				"bustabit_build_info{go_version=%q,milestone=\"M5\"} 1\n"+
+				"# HELP bustabit_engine_started Whether the authoritative game engine started successfully.\n"+
+				"# TYPE bustabit_engine_started gauge\n"+
+				"bustabit_engine_started %d\n"+
+				"# HELP bustabit_ws_connected_clients Current number of active WebSocket connections.\n"+
+				"# TYPE bustabit_ws_connected_clients gauge\n"+
+				"bustabit_ws_connected_clients %d\n"+
+				"# HELP bustabit_hash_chain_remaining Unused hashes remaining in the active reverse SHA-256 chain (-1 on error).\n"+
+				"# TYPE bustabit_hash_chain_remaining gauge\n"+
+				"bustabit_hash_chain_remaining %d\n"+
+				"# HELP bustabit_round_current_id Latest allocated round ID in the active hash chain.\n"+
+				"# TYPE bustabit_round_current_id gauge\n"+
+				"bustabit_round_current_id %d\n"+
+				"# HELP bustabit_bots_enabled Whether virtual bot players are enabled.\n"+
+				"# TYPE bustabit_bots_enabled gauge\n"+
+				"bustabit_bots_enabled %d\n"+
+				"# HELP bustabit_bots_count Configured number of virtual bot players.\n"+
+				"# TYPE bustabit_bots_count gauge\n"+
+				"bustabit_bots_count %d\n"+
+				"# HELP bustabit_process_uptime_seconds Process uptime since router initialization.\n"+
+				"# TYPE bustabit_process_uptime_seconds gauge\n"+
+				"bustabit_process_uptime_seconds %.3f\n"+
+				"# HELP bustabit_go_goroutines Current number of goroutines.\n"+
+				"# TYPE bustabit_go_goroutines gauge\n"+
+				"bustabit_go_goroutines %d\n",
+			runtime.Version(),
+			engineStarted,
+			wsClients,
+			remainingHashes,
+			currentRoundID,
+			botsEnabled,
+			botsCount,
+			time.Since(startedAt).Seconds(),
+			runtime.NumGoroutine(),
+		)
 	})
 
 	mux.HandleFunc("POST /api/v1/auth/guest", func(w http.ResponseWriter, r *http.Request) {

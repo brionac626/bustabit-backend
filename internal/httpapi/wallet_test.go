@@ -85,7 +85,7 @@ func TestWalletHTTPAndWebhookEndpoints(t *testing.T) {
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
-	// Check health reports M4.
+	// Check health reports M5.
 	healthResp, err := http.Get(srv.URL + "/healthz")
 	if err != nil {
 		t.Fatalf("healthz failed: %v", err)
@@ -95,8 +95,8 @@ func TestWalletHTTPAndWebhookEndpoints(t *testing.T) {
 	}
 	_ = json.NewDecoder(healthResp.Body).Decode(&healthBody)
 	_ = healthResp.Body.Close()
-	if healthBody.Milestone != "M4" {
-		t.Fatalf("expected milestone M4, got %q", healthBody.Milestone)
+	if healthBody.Milestone != "M5" {
+		t.Fatalf("expected milestone M5, got %q", healthBody.Milestone)
 	}
 
 	// Create guest user ($1,000.00 = 100000 minor).
